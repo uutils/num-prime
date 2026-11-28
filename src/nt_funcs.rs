@@ -975,8 +975,7 @@ pub fn prime_pi_bounds<T: ToPrimitive + FromPrimitive>(target: &T) -> (T, T) {
 /// - \[5] Axler, Christian. [Uber die Primzahl-Zählfunktion, die n-te Primzahl und verallgemeinerte Ramanujan-Primzahlen. Diss.](http://docserv.uniduesseldorf.de/servlets/DerivateServlet/Derivate-28284/pdfa-1b.pdf)
 ///   `PhD` thesis, Düsseldorf, 2013.
 ///
-/// Note that some of the results might depend on the Riemann Hypothesis. If you find
-/// any prime that doesn't fall in the bound, then it might be a big discovery!
+/// All of these bounds are unconditional; none of them assume the Riemann Hypothesis.
 pub fn nth_prime_bounds<T: ToPrimitive + FromPrimitive>(target: &T) -> Option<(T, T)> {
     if let Some(x) = target.to_usize() {
         if x == 0 {
