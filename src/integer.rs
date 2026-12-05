@@ -1,6 +1,6 @@
 //! Backend implementations for integers
 
-#[cfg(feature = "big-int")]
+#[cfg(any(feature = "big-int", feature = "dashu-int"))]
 use crate::tables::{CUBIC_MODULI, CUBIC_RESIDUAL, QUAD_MODULI, QUAD_RESIDUAL};
 use crate::traits::{BitTest, ExactRoots};
 
@@ -9,7 +9,12 @@ use num_integer::Roots;
 #[cfg(feature = "big-int")]
 use num_bigint::{BigInt, BigUint, ToBigInt};
 #[cfg(feature = "big-int")]
-use num_traits::{One, Signed, ToPrimitive, Zero};
+use num_traits::Signed;
+#[cfg(any(feature = "big-int", feature = "dashu-int"))]
+use num_traits::ToPrimitive;
+
+#[cfg(feature = "dashu-int")]
+use dashu_int::UBig;
 
 macro_rules! impl_bittest_prim {
     ($($T:ty)*) => {$(
@@ -80,76 +85,93 @@ macro_rules! impl_exactroot_prim {
 }
 impl_exactroot_prim!(u8 u16 u32 u64 u128 usize i8 i16 i32 i64 i128 isize);
 
+#[cfg(any(feature = "big-int", feature = "dashu-int"))]
+macro_rules! impl_exactroot_wide {
+    ($T:ty) => {
+        impl ExactRoots for $T {
+            fn sqrt_exact(&self) -> Option<Self> {
+                if self.bits() == 0 {
+                    return Some(Self::from(0u8));
+                }
+                if let Some(v) = self.to_u64() {
+                    return v.sqrt_exact().map(Self::from);
+                }
+
+                let shift = self.trailing_zeros()? as usize;
+                if shift & 1 == 1 || ((self >> shift) & Self::from(7u8)) != Self::from(1u8) {
+                    return None;
+                }
+
+                #[cfg(not(feature = "big-table"))]
+                for (m, res) in QUAD_MODULI.iter().zip(QUAD_RESIDUAL) {
+                    // Modulo 65 has residues 0 and 64; both share bit zero.
+                    if (res >> ((self % m).to_u8()? & 63)) & 1 == 0 {
+                        return None;
+                    }
+                }
+                #[cfg(feature = "big-table")]
+                for (m, res) in QUAD_MODULI.iter().zip(QUAD_RESIDUAL) {
+                    let rem = (self % m).to_u16()?;
+                    if (res[(rem / 64) as usize] >> (rem % 64)) & 1 == 0 {
+                        return None;
+                    }
+                }
+
+                self.nth_root_exact(2)
+            }
+
+            fn cbrt_exact(&self) -> Option<Self> {
+                if self.bits() == 0 {
+                    return Some(Self::from(0u8));
+                }
+                if let Some(v) = self.to_u64() {
+                    return v.cbrt_exact().map(Self::from);
+                }
+
+                let shift = self.trailing_zeros()? as usize;
+                if shift % 3 != 0 {
+                    return None;
+                }
+
+                #[cfg(not(feature = "big-table"))]
+                for (m, res) in CUBIC_MODULI.iter().zip(CUBIC_RESIDUAL) {
+                    if (res >> (self % m).to_u8()?) & 1 == 0 {
+                        return None;
+                    }
+                }
+                #[cfg(feature = "big-table")]
+                for (m, res) in CUBIC_MODULI.iter().zip(CUBIC_RESIDUAL) {
+                    let rem = (self % m).to_u16()?;
+                    if (res[(rem / 64) as usize] >> (rem % 64)) & 1 == 0 {
+                        return None;
+                    }
+                }
+
+                self.nth_root_exact(3)
+            }
+        }
+    };
+}
+
 #[cfg(feature = "big-int")]
-impl ExactRoots for BigUint {
-    fn sqrt_exact(&self) -> Option<Self> {
-        // shortcuts
-        if self.is_zero() {
-            return Some(BigUint::zero());
-        }
-        if let Some(v) = self.to_u64() {
-            return v.sqrt_exact().map(BigUint::from);
-        }
+impl_exactroot_wide!(BigUint);
+#[cfg(feature = "dashu-int")]
+impl_exactroot_wide!(UBig);
 
-        // check mod 2
-        let shift = self.trailing_zeros().unwrap();
-        if shift & 1 == 1 {
-            return None;
-        }
-        if !((self >> shift) & BigUint::from(7u8)).is_one() {
-            return None;
-        }
-
-        // check other moduli
-        #[cfg(not(feature = "big-table"))]
-        for (m, res) in QUAD_MODULI.iter().zip(QUAD_RESIDUAL) {
-            // need to &63 since we have 65 in QUAD_MODULI
-            if (res >> ((self % m).to_u8().unwrap() & 63)) & 1 == 0 {
-                return None;
-            }
-        }
-        #[cfg(feature = "big-table")]
-        for (m, res) in QUAD_MODULI.iter().zip(QUAD_RESIDUAL) {
-            let rem = (self % m).to_u16().unwrap();
-            if (res[(rem / 64) as usize] >> (rem % 64)) & 1 == 0 {
-                return None;
-            }
-        }
-
-        self.nth_root_exact(2)
+#[cfg(feature = "dashu-int")]
+impl BitTest for UBig {
+    fn bit(&self, position: usize) -> bool {
+        use dashu_base::BitTest;
+        BitTest::bit(self, position)
     }
-
-    fn cbrt_exact(&self) -> Option<Self> {
-        // shortcuts
-        if self.is_zero() {
-            return Some(BigUint::zero());
-        }
-        if let Some(v) = self.to_u64() {
-            return v.cbrt_exact().map(BigUint::from);
-        }
-
-        // check mod 2
-        let shift = self.trailing_zeros().unwrap();
-        if shift % 3 != 0 {
-            return None;
-        }
-
-        // check other moduli
-        #[cfg(not(feature = "big-table"))]
-        for (m, res) in CUBIC_MODULI.iter().zip(CUBIC_RESIDUAL) {
-            if (res >> (self % m).to_u8().unwrap()) & 1 == 0 {
-                return None;
-            }
-        }
-        #[cfg(feature = "big-table")]
-        for (m, res) in CUBIC_MODULI.iter().zip(CUBIC_RESIDUAL) {
-            let rem = (self % m).to_u16().unwrap();
-            if (res[(rem / 64) as usize] >> (rem % 64)) & 1 == 0 {
-                return None;
-            }
-        }
-
-        self.nth_root_exact(3)
+    fn bits(&self) -> usize {
+        use dashu_base::BitTest;
+        BitTest::bit_len(self)
+    }
+    #[inline]
+    fn trailing_zeros(&self) -> usize {
+        // the BitTest::trailing_zeros contract: zero has no set bit, report 0
+        UBig::trailing_zeros(self).unwrap_or(0)
     }
 }
 

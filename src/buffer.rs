@@ -275,9 +275,9 @@ pub trait PrimeBufferExt: for<'a> PrimeBuffer<'a> {
 ///
 /// Within `u128` that is [`factorize128`], which is far better tuned than the
 /// generic code. Beyond it the generic modular arithmetic reduces by division
-/// on every step, so [`crate::montgomery`] keeps the modulus in Montgomery
-/// form instead; it also peels off perfect powers, which Pollard's rho cannot
-/// split. Returns `None` when neither applies.
+/// on every step, so the wide backend keeps the modulus in Montgomery form.
+/// It also peels off perfect powers before invoking Pollard's rho.
+/// Returns `None` when no specialized path applies.
 fn split_composite<T: PrimalityBase>(target: &T) -> Option<Vec<T>>
 where
     for<'r> &'r T: PrimalityRefBase<T>,
@@ -292,31 +292,25 @@ where
     split_wide(target)
 }
 
-#[cfg(feature = "big-int")]
-fn split_wide<T: PrimalityBase>(target: &T) -> Option<Vec<T>>
-where
-    for<'r> &'r T: PrimalityRefBase<T>,
-{
-    use crate::montgomery::{divisor, from_biguint, to_biguint, Split};
+#[cfg(any(feature = "big-int", feature = "dashu-int"))]
+fn split_wide<T: PrimalityBase>(target: &T) -> Option<Vec<T>> {
+    #[cfg(not(feature = "big-int"))]
+    use crate::dashu::{divisor, from_ubig as narrow, to_ubig as widen};
+    #[cfg(feature = "big-int")]
+    use crate::montgomery::{divisor, from_biguint as narrow, to_biguint as widen};
+    use crate::wide::Split;
 
-    let wide = to_biguint(target);
-    Some(match divisor(&wide) {
+    Some(match divisor(&widen(target)) {
         Split::Divisor(d) => {
-            let d: T = from_biguint(&d);
+            let d: T = narrow(&d)?;
             vec![target.clone() / d.clone(), d]
         }
-        Split::Power(root, exp) => {
-            let root: T = from_biguint(&root);
-            vec![root; exp as usize]
-        }
+        Split::Power(root, exp) => vec![narrow(&root)?; exp as usize],
     })
 }
 
-#[cfg(not(feature = "big-int"))]
-fn split_wide<T: PrimalityBase>(_target: &T) -> Option<Vec<T>>
-where
-    for<'r> &'r T: PrimalityRefBase<T>,
-{
+#[cfg(not(any(feature = "big-int", feature = "dashu-int")))]
+fn split_wide<T: PrimalityBase>(_target: &T) -> Option<Vec<T>> {
     None
 }
 
