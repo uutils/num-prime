@@ -532,8 +532,10 @@ name = "num-prime-bench"
 version = "0.0.0"
 dependencies = [
  "codspeed-criterion-compat",
+ "dashu-int",
  "glass_pumpkin",
  "num-bigint",
+ "num-integer",
  "num-prime",
  "primal-check",
  "rand",
