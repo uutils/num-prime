@@ -13,6 +13,7 @@ use num_integer::Integer;
 use num_traits::{FromPrimitive, One};
 
 use crate::traits::BitTest;
+use crate::wide::Split;
 
 /// Montgomery arithmetic modulo an odd `n`, held as little-endian 64-bit limbs.
 ///
@@ -264,65 +265,23 @@ fn rho(n: &BigUint) -> (BigUint, u64) {
     }
 }
 
-/// If `x` is a perfect power, return its root and the exponent.
-///
-/// Pollard's rho needs about `sqrt(p)` iterations to split `p^k`, which is
-/// hopeless for a large `p`, so these are peeled off beforehand.
-fn perfect_power(x: &BigUint) -> Option<(BigUint, u32)> {
-    let bits = x.bits() as u32;
-    for e in 2..=bits {
-        // A perfect power is a perfect power for a prime exponent too.
-        if (2..).take_while(|d| d * d <= e).any(|d| e % d == 0) {
-            continue;
-        }
-        let root = x.nth_root(e);
-        if root.is_one() {
-            break;
-        }
-        if root.pow(e) == *x {
-            return Some((root, e));
-        }
-    }
-    None
-}
-
 /// Widen an arbitrary integer into a [`BigUint`], bit by bit.
 ///
 /// This is only ever called on targets that do not fit in a `u128`, where the
 /// cost is negligible next to the factorization that follows.
 pub(crate) fn to_biguint<T: BitTest>(x: &T) -> BigUint {
-    let mut bytes = vec![0u8; (x.bits() + 7) / 8];
-    for i in 0..x.bits() {
-        if x.bit(i) {
-            bytes[i / 8] |= 1 << (i % 8);
-        }
-    }
-    BigUint::from_bytes_le(&bytes)
+    BigUint::from_bytes_le(&crate::wide::to_le_bytes(x))
 }
 
 /// Narrow a [`BigUint`] back into the caller's integer type.
-pub(crate) fn from_biguint<T: Integer + Clone + FromPrimitive>(x: &BigUint) -> T {
-    let shift = T::from_u64(1 << 32).unwrap();
-    let mut acc = T::zero();
-    for digit in x.iter_u32_digits().rev() {
-        acc = acc * shift.clone() + T::from_u32(digit).unwrap();
-    }
-    acc
-}
-
-/// A non-trivial divisor of the odd composite `n`, or the factorization of a
-/// perfect power as `(root, exponent)`.
-pub(crate) enum Split {
-    Divisor(BigUint),
-    Power(BigUint, u32),
+/// The value must fit in `T`'s range.
+pub(crate) fn from_biguint<T: Integer + Clone + FromPrimitive>(x: &BigUint) -> Option<T> {
+    crate::wide::from_le_bytes(&x.to_bytes_le())
 }
 
 /// Split the odd composite `n`, which must be larger than `u128::MAX`.
-pub(crate) fn divisor(n: &BigUint) -> Split {
-    match perfect_power(n) {
-        Some((root, exp)) => Split::Power(root, exp),
-        None => Split::Divisor(pollard_rho(n)),
-    }
+pub(crate) fn divisor(n: &BigUint) -> Split<BigUint> {
+    Split::find(n, pollard_rho)
 }
 
 #[cfg(test)]
@@ -393,10 +352,10 @@ mod tests {
     fn biguint_roundtrip() {
         let n = parse("340282366920938463463374607431768211507");
         assert_eq!(to_biguint(&n), n);
-        assert_eq!(from_biguint::<BigUint>(&n), n);
+        assert_eq!(from_biguint::<BigUint>(&n), Some(n));
         let narrow: u128 = 340_282_366_920_938_463_463_374_607_431_768_211_455;
         assert_eq!(to_biguint(&narrow), BigUint::from(narrow));
-        assert_eq!(from_biguint::<u128>(&BigUint::from(narrow)), narrow);
+        assert_eq!(from_biguint::<u128>(&BigUint::from(narrow)), Some(narrow));
     }
 
     #[test]
