@@ -1,8 +1,18 @@
 use crate::mint::SmallMint;
+#[cfg(feature = "dashu-int")]
+use crate::mint::UBigMint;
 use crate::nt_funcs::{is_prime, is_prime64, next_prime};
+#[cfg(any(feature = "big-int", feature = "dashu-int"))]
+use crate::primality::{PrimalityBase, PrimalityRefBase};
 use crate::{PrimalityTestConfig, RandPrime};
+#[cfg(feature = "dashu-int")]
+use dashu_int::{rand::UniformBits, UBig};
 #[cfg(feature = "big-int")]
 use num_bigint::{BigUint, RandBigInt};
+#[cfg(any(feature = "big-int", feature = "dashu-int"))]
+use num_traits::CheckedAdd;
+#[cfg(feature = "dashu-int")]
+use rand::distributions::Distribution as _;
 use rand::Rng;
 
 macro_rules! impl_randprime_prim {
@@ -179,69 +189,125 @@ impl<R: Rng> RandPrime<u128> for R {
 impl<R: Rng> RandPrime<BigUint> for R {
     #[inline]
     fn gen_prime(&mut self, bit_size: usize, config: Option<PrimalityTestConfig>) -> BigUint {
-        // Below two bits there is no prime to return within the width.
-        assert!(
-            bit_size >= 2,
-            "The given bit size is too small to hold a prime!"
-        );
-        loop {
-            let mut t = self.gen_biguint(bit_size as u64);
-            t.set_bit(0, true); // filter even numbers
-            if is_prime(&t, config).probably() {
-                break t;
-            } else if let Some(p) = next_prime(&t, config) {
-                // next_prime can step past the requested width; draw again if it did.
-                if p.bits() <= bit_size as u64 {
-                    break p;
-                }
-            }
-        }
+        gen_prime_wide(bit_size, config, || sample_biguint(self, bit_size, false))
     }
 
     #[inline]
     fn gen_prime_exact(&mut self, bit_size: usize, config: Option<PrimalityTestConfig>) -> BigUint {
-        // Below two bits there is no prime to return within the width.
-        assert!(
-            bit_size >= 2,
-            "The given bit size is too small to hold a prime!"
-        );
-        loop {
-            let mut t = self.gen_biguint(bit_size as u64);
-            t.set_bit(0, true); // filter even numbers
-            t.set_bit(bit_size as u64 - 1, true);
-            if is_prime(&t, config).probably() {
-                break t;
-            } else if let Some(p) = next_prime(&t, config) {
-                // next_prime can step past the requested width; draw again if it did.
-                if p.bits() <= bit_size as u64 {
-                    break p;
-                }
-            }
-        }
+        gen_prime_wide(bit_size, config, || sample_biguint(self, bit_size, true))
     }
 
     #[inline]
     fn gen_safe_prime(&mut self, bit_size: usize) -> BigUint {
-        let config = Some(PrimalityTestConfig::strict());
-        let p = self.gen_prime(bit_size, config);
-        if is_prime(&(&p >> 1u8), config).probably() {
-            return p;
-        }
-        let p2 = (p << 1u8) + 1u8;
-        if is_prime(&p2, config).probably() {
-            return p2;
-        }
-
-        self.gen_safe_prime(bit_size)
+        gen_safe_prime_wide(
+            |config| self.gen_prime(bit_size, config),
+            Some(|p| (p << 1usize) + 1u8),
+        )
     }
 
     #[inline]
     fn gen_safe_prime_exact(&mut self, bit_size: usize) -> BigUint {
-        let config = Some(PrimalityTestConfig::strict());
-        loop {
-            let p: BigUint = self.gen_prime_exact(bit_size, config);
-            if is_prime(&(&p >> 1u8), config).probably() {
+        gen_safe_prime_wide(|config| self.gen_prime_exact(bit_size, config), None)
+    }
+}
+
+#[cfg(feature = "big-int")]
+fn sample_biguint(rng: &mut impl Rng, bit_size: usize, exact: bool) -> BigUint {
+    let mut t = rng.gen_biguint(bit_size as u64);
+    t.set_bit(0, true);
+    if exact {
+        t.set_bit(bit_size as u64 - 1, true);
+    }
+    t
+}
+
+#[cfg(feature = "dashu-int")]
+impl<R: Rng> RandPrime<UBigMint> for R {
+    #[inline]
+    fn gen_prime(&mut self, bit_size: usize, config: Option<PrimalityTestConfig>) -> UBigMint {
+        gen_prime_wide(bit_size, config, || sample_ubig(self, bit_size, false))
+    }
+
+    #[inline]
+    fn gen_prime_exact(
+        &mut self,
+        bit_size: usize,
+        config: Option<PrimalityTestConfig>,
+    ) -> UBigMint {
+        gen_prime_wide(bit_size, config, || sample_ubig(self, bit_size, true))
+    }
+
+    #[inline]
+    fn gen_safe_prime(&mut self, bit_size: usize) -> UBigMint {
+        gen_safe_prime_wide(
+            |config| self.gen_prime(bit_size, config),
+            Some(|p| &p + &p + &UBigMint::from(UBig::ONE)),
+        )
+    }
+
+    #[inline]
+    fn gen_safe_prime_exact(&mut self, bit_size: usize) -> UBigMint {
+        gen_safe_prime_wide(|config| self.gen_prime_exact(bit_size, config), None)
+    }
+}
+
+#[cfg(feature = "dashu-int")]
+fn sample_ubig(rng: &mut impl Rng, bit_size: usize, exact: bool) -> UBigMint {
+    let mut t: UBig = UniformBits::new(bit_size).sample(rng);
+    t.set_bit(0);
+    if exact {
+        t.set_bit(bit_size - 1);
+    }
+    UBigMint::from(t)
+}
+
+/// Test each sampled odd candidate and walk forward within the requested width.
+#[cfg(any(feature = "big-int", feature = "dashu-int"))]
+fn gen_prime_wide<T: PrimalityBase + CheckedAdd>(
+    bit_size: usize,
+    config: Option<PrimalityTestConfig>,
+    mut sample: impl FnMut() -> T,
+) -> T
+where
+    for<'r> &'r T: PrimalityRefBase<T>,
+{
+    assert!(
+        bit_size >= 2,
+        "The given bit size is too small to hold a prime!"
+    );
+    loop {
+        let t = sample();
+        if is_prime(&t, config).probably() {
+            return t;
+        }
+        if let Some(p) = next_prime(&t, config) {
+            // The next prime can exceed the requested width. In that case, sample again.
+            if p.bits() <= bit_size {
                 return p;
+            }
+        }
+    }
+}
+
+#[cfg(any(feature = "big-int", feature = "dashu-int"))]
+fn gen_safe_prime_wide<T: PrimalityBase>(
+    mut gen_prime: impl FnMut(Option<PrimalityTestConfig>) -> T,
+    twice_plus_one: Option<fn(T) -> T>,
+) -> T
+where
+    for<'r> &'r T: PrimalityRefBase<T>,
+{
+    let config = Some(PrimalityTestConfig::strict());
+    loop {
+        let p = gen_prime(config);
+        if is_prime(&(&p >> 1usize), config).probably() {
+            return p;
+        }
+        // Testing 2p + 1 is only an option when the width need not be exact.
+        if let Some(double) = twice_plus_one {
+            let p2 = double(p);
+            if is_prime(&p2, config).probably() {
+                return p2;
             }
         }
     }
@@ -308,6 +374,14 @@ mod tests {
                 p
             );
         }
+    }
+
+    #[cfg(any(feature = "big-int", feature = "dashu-int"))]
+    #[test]
+    fn wide_prime_search_resamples_after_exceeding_width() {
+        let mut candidates = [4095u64, 4093].into_iter();
+        let prime = gen_prime_wide(12, None, || candidates.next().unwrap());
+        assert_eq!(prime, 4093);
     }
 
     #[test]
