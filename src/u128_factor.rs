@@ -521,6 +521,15 @@ mod tests {
     }
 
     #[test]
+    fn cubes_of_large_primes() {
+        // Pollard's rho alone takes millions of steps on these.
+        for p in [1_099_511_627_791_u128, 4_398_046_511_093] {
+            assert_eq!(pairs(&factorize(p * p * p)), [(p, 3)]);
+            assert_eq!(pairs(&factorize(2 * p * p * p)), [(2, 1), (p, 3)]);
+        }
+    }
+
+    #[test]
     fn numbers_tested_for_primality_before_the_late_blocks() {
         let large: u128 = (1 << 64) + 13;
         for p in SMALL_PRIMES.iter().flat_map(|block| block.primes) {

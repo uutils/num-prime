@@ -306,6 +306,12 @@ pub(crate) trait MontgomeryArithmetic {
     /// Pollard's rho.
     fn find_divisor(&self) -> Self::Word {
         let n = self.modulus();
+        // Rho needs about `sqrt(p)` steps to split `p^3`, and Fermat's method
+        // does not see it: `p` is far from `sqrt(p^3)`.
+        let cube_root = n.cbrt();
+        if cube_root * cube_root * cube_root == n {
+            return cube_root;
+        }
         if let Some(divisor) = fermat_divisor(n) {
             return divisor;
         }
