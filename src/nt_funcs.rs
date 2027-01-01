@@ -12,21 +12,16 @@
 //!
 
 use crate::buffer::{NaiveBuffer, PrimeBufferExt};
-use crate::factor::{one_line, pollard_rho, squfof, SQUFOF_MULTIPLIERS};
 use crate::mint::SmallMint;
 use crate::primality::{PrimalityBase, PrimalityRefBase};
-use crate::splitmix64::SplitMix64;
+#[cfg(feature = "big-table")]
+use crate::tables::ZETA_LOG_TABLE;
 use crate::tables::{
     MOEBIUS_ODD, SMALL_PRIMES, SMALL_PRIMES_NEXT, WHEEL_NEXT, WHEEL_PREV, WHEEL_SIZE,
 };
-#[cfg(feature = "big-table")]
-use crate::tables::{SMALL_PRIMES_INV, ZETA_LOG_TABLE};
 use crate::traits::{FactorizationConfig, Primality, PrimalityTestConfig, PrimalityUtils};
-use crate::{BitTest, ExactRoots};
-use num_integer::Roots;
-#[cfg(feature = "big-table")]
-use num_modular::DivExact;
-use num_modular::{ModularCoreOps, ModularInteger, MontgomeryInt};
+use crate::{u128_factor, u64_factor};
+use num_modular::ModularCoreOps;
 use num_traits::{CheckedAdd, FromPrimitive, Num, RefNum, ToPrimitive};
 use std::collections::BTreeMap;
 use std::convert::TryFrom;
@@ -194,189 +189,24 @@ fn is_prime64_miller(target: u64) -> bool {
 /// ```
 #[must_use]
 pub fn factorize64(target: u64) -> BTreeMap<u64, usize> {
-    // TODO: improve factorization performance
-    // REF: http://flintlib.org/doc/ulong_extras.html#factorisation
-    //      https://mathoverflow.net/questions/114018/fastest-way-to-factor-integers-260
-    //      https://hal.inria.fr/inria-00188645v3/document
-    //      https://github.com/coreutils/coreutils/blob/master/src/factor.c
-    //      https://github.com/uutils/coreutils/blob/master/src/uu/factor/src/cli.rs
-    //      https://github.com/elmomoilanen/prime-factorization
-    //      https://github.com/radii/msieve
-    //      https://github.com/zademn/facto-rs
-    //      Pari/GP: ifac_crack
-    // 0 would report 2^64 and a factor 0, and shift by 64 below
     assert!(target != 0, "cannot factorize 0");
-    let mut result = BTreeMap::new();
-
-    // quick check on factors of 2
-    let f2 = target.trailing_zeros();
-    if f2 != 0 {
-        result.insert(2, f2 as usize);
-    }
-
-    // trial division using primes in the table
-    let mut tsqrt = target.sqrt() + 1;
-
-    let mut residual = target >> f2;
-    let mut factored = false;
-
-    #[cfg(not(feature = "big-table"))]
-    for p in SMALL_PRIMES.iter().skip(1).map(|&v| v as u64) {
-        if p > tsqrt {
-            factored = true;
-            break;
-        }
-
-        if residual % p == 0 {
-            residual /= p;
-            *result.entry(p).or_insert(0) += 1;
-            while residual % p == 0 {
-                residual /= p;
-                *result.entry(p).or_insert(0) += 1;
-            }
-            tsqrt = residual.sqrt() + 1;
-        }
-        if residual == 1 {
-            factored = true;
-            break;
-        }
-    }
-
-    #[cfg(feature = "big-table")]
-    // divisibility check with pre-computed tables, see comments on SMALL_PRIMES_INV for reference
-    for (p, &pinv) in SMALL_PRIMES
-        .iter()
-        .map(|&p| u64::from(p))
-        .zip(SMALL_PRIMES_INV.iter())
-        .skip(1)
-    {
-        // only need to test primes up to sqrt(target)
-        if p > tsqrt {
-            factored = true;
-            break;
-        }
-
-        let mut exp: usize = 0;
-        while let Some(q) = DivExact::div_exact(residual, p, &pinv) {
-            exp += 1;
-            residual = q;
-        }
-        if exp > 0 {
-            result.insert(p, exp);
-            tsqrt = residual.sqrt() + 1;
-        }
-
-        if residual == 1 {
-            factored = true;
-            break;
-        }
-    }
-
-    if factored {
-        if residual != 1 {
-            result.insert(residual, 1);
-        }
-        return result;
-    }
-
-    // check primality on the residual before expensive factorization
-    if residual == 1 {
-        return result;
-    }
-    if is_prime64_miller(residual) {
-        result.insert(residual, 1);
-        return result;
-    }
-
-    // then try advanced methods to find a divisor util fully factored
-    for (p, exp) in factorize64_advanced(&[(residual, 1usize)]) {
-        *result.entry(p).or_insert(0) += exp;
-    }
-    result
+    factorize64_iter(target).collect()
 }
 
-// This function factorize all cofactors after some trivial division steps
-pub(crate) fn factorize64_advanced(cofactors: &[(u64, usize)]) -> Vec<(u64, usize)> {
-    let mut todo: Vec<_> = cofactors.to_vec();
-    let mut factored: Vec<(u64, usize)> = Vec::with_capacity(cofactors.len() * 2); // prime factor, exponent
-
-    while let Some((target, exp)) = todo.pop() {
-        if is_prime64_miller(target) {
-            factored.push((target, exp));
-            continue;
-        }
-
-        // check perfect powers before other methods, this is required for SQUFOF
-        // it suffices to check square and cubic if big-table is enabled, since fifth power of
-        // the smallest prime that haven't been checked is 8167^5 > 2^64
-        if let Some(d) = target.sqrt_exact() {
-            todo.push((d, exp * 2));
-            continue;
-        }
-        if let Some(d) = target.cbrt_exact() {
-            todo.push((d, exp * 3));
-            continue;
-        }
-
-        // try to find a divisor
-        let mut i = 0usize;
-        let mut max_iter_ratio = 1; // increase max_iter after factorization round
-        let mut rng = SplitMix64::new(target);
-        let divisor = loop {
-            // try various factorization method iteratively
-            const NMETHODS: usize = 3;
-            match i % NMETHODS {
-                0 => {
-                    // Pollard's rho (quick check)
-                    let start = MontgomeryInt::new(rng.next_u64(), &target);
-                    let offset = start.convert(rng.next_u64());
-                    let max_iter = max_iter_ratio << (target.bits() / 6); // unoptimized heuristic
-                    if let (Some(p), _) = pollard_rho(
-                        &SmallMint::from(target),
-                        start.into(),
-                        offset.into(),
-                        max_iter,
-                    ) {
-                        break p.value();
-                    }
-                }
-                1 => {
-                    // Hart's one-line (quick check)
-                    let mul_target = target.checked_mul(480).unwrap_or(target);
-                    let max_iter = max_iter_ratio << (mul_target.bits() / 6); // unoptimized heuristic
-                    if let (Some(p), _) = one_line(&target, mul_target, max_iter) {
-                        break p;
-                    }
-                }
-                2 => {
-                    // Shanks's squfof (main power)
-                    let mut d = None;
-                    for &k in &SQUFOF_MULTIPLIERS {
-                        if let Some(mul_target) = target.checked_mul(u64::from(k)) {
-                            let max_iter = max_iter_ratio * 2 * mul_target.sqrt().sqrt() as usize;
-                            if let (Some(p), _) = squfof(&target, mul_target, max_iter) {
-                                d = Some(p);
-                                break;
-                            }
-                        }
-                    }
-                    if let Some(p) = d {
-                        break p;
-                    }
-                }
-                _ => unreachable!(),
-            }
-            i += 1;
-
-            // increase max iterations after trying all methods
-            if i % NMETHODS == 0 {
-                max_iter_ratio *= 2;
-            }
-        };
-        todo.push((divisor, exp));
-        todo.push((target / divisor, exp));
-    }
-    factored
+/// Like [`factorize64`], but yields the `(prime, exponent)` pairs by increasing
+/// prime, without any heap allocation. 0 and 1 have no prime factors, so they
+/// yield nothing.
+///
+/// # Examples
+///
+/// ```
+/// use num_prime::nt_funcs::factorize64_iter;
+///
+/// assert!(factorize64_iter(360).eq([(2, 3), (3, 2), (5, 1)]));
+/// assert_eq!(factorize64_iter(1).count(), 0);
+/// ```
+pub fn factorize64_iter(target: u64) -> impl Iterator<Item = (u64, usize)> {
+    u64_factor::factorize(target).into_pairs()
 }
 
 /// Fast integer factorization on a u128 target. It's based on a selection of factorization methods.
@@ -401,202 +231,24 @@ pub(crate) fn factorize64_advanced(cofactors: &[(u64, usize)]) -> Vec<(u64, usiz
 /// ```
 #[must_use]
 pub fn factorize128(target: u128) -> BTreeMap<u128, usize> {
-    // shortcut for u64
-    if target < (1u128 << 64) {
-        return factorize64(target as u64)
-            .into_iter()
-            .map(|(k, v)| (u128::from(k), v))
-            .collect();
-    }
-
-    let mut result = BTreeMap::new();
-
-    // quick check on factors of 2
-    let f2 = target.trailing_zeros();
-    if f2 != 0 {
-        result.insert(2, f2 as usize);
-    }
-    let mut residual = target >> f2;
-
-    // trial division using primes in the table
-    // note that p^2 is never larger than target (at least 64 bits), so we don't need to shortcut trial division
-    #[cfg(not(feature = "big-table"))]
-    for p in SMALL_PRIMES.iter().skip(1).map(|&v| v as u128) {
-        while residual % p == 0 {
-            residual /= p;
-            *result.entry(p).or_insert(0) += 1;
-        }
-        if residual == 1 {
-            return result;
-        }
-    }
-
-    #[cfg(feature = "big-table")]
-    // divisibility check with pre-computed tables, see comments on SMALL_PRIMES_INV for reference
-    for (p, &pinv) in SMALL_PRIMES
-        .iter()
-        .map(|&p| u64::from(p))
-        .zip(SMALL_PRIMES_INV.iter())
-        .skip(1)
-    {
-        let mut exp: usize = 0;
-        while let Some(q) = DivExact::div_exact(residual, p, &pinv) {
-            exp += 1;
-            residual = q;
-        }
-        if exp > 0 {
-            result.insert(u128::from(p), exp);
-        }
-
-        if residual == 1 {
-            return result;
-        }
-    }
-
-    // then try advanced methods to find a divisor util fully factored
-    for (p, exp) in factorize128_advanced(&[(residual, 1usize)]) {
-        *result.entry(p).or_insert(0) += exp;
-    }
-    result
+    assert!(target != 0, "cannot factorize 0");
+    factorize128_iter(target).collect()
 }
 
-pub(crate) fn factorize128_advanced(cofactors: &[(u128, usize)]) -> Vec<(u128, usize)> {
-    let (mut todo128, mut todo64) = (
-        Vec::with_capacity(cofactors.len()),
-        Vec::with_capacity(cofactors.len()),
-    ); // cofactors to be processed
-    let mut factored: Vec<(u128, usize)> = Vec::with_capacity(cofactors.len() * 2); // prime factor, exponent
-    for &(co, e) in cofactors {
-        if let Ok(co64) = u64::try_from(co) {
-            todo64.push((co64, e));
-        } else {
-            todo128.push((co, e));
-        };
-    }
-
-    while let Some((target, exp)) = todo128.pop() {
-        if is_prime(&SmallMint::from(target), Some(PrimalityTestConfig::bpsw())).probably() {
-            factored.push((target, exp));
-            continue;
-        }
-
-        // check perfect powers before other methods
-        // it suffices to check 2, 3, 5, 7 power if big-table is enabled, since tenth power of
-        // the smallest prime that haven't been checked is 8167^10 > 2^128
-        if let Some(d) = target.sqrt_exact() {
-            if let Ok(d64) = u64::try_from(d) {
-                todo64.push((d64, exp * 2));
-            } else {
-                todo128.push((d, exp * 2));
-            }
-            continue;
-        }
-        if let Some(d) = target.cbrt_exact() {
-            if let Ok(d64) = u64::try_from(d) {
-                todo64.push((d64, exp * 3));
-            } else {
-                todo128.push((d, exp * 3));
-            }
-            continue;
-        }
-        if let Some(d) = target.nth_root_exact(5) {
-            if let Ok(d64) = u64::try_from(d) {
-                todo64.push((d64, exp * 5));
-            } else {
-                todo128.push((d, exp * 5));
-            }
-            continue;
-        }
-        if let Some(d) = target.nth_root_exact(7) {
-            if let Ok(d64) = u64::try_from(d) {
-                todo64.push((d64, exp * 7));
-            } else {
-                todo128.push((d, exp * 7));
-            }
-            continue;
-        }
-
-        // try to find a divisor
-        let mut i = 0usize;
-        let mut max_iter_ratio = 1;
-        let mut rng = SplitMix64::new(target as u64 ^ (target >> 64) as u64);
-
-        // Hart's one-line and SQUFOF both cost O(target^(1/4)) per run, which
-        // only competes with Pollard's rho while the target is small. Above 64
-        // bits a single SQUFOF sweep already runs for billions of iterations,
-        // so keep doubling the rho budget instead of rotating into them.
-        let nmethods = if target.bits() <= 64 { 3 } else { 1 };
-        let divisor = loop {
-            // try various factorization method iteratively, sort by time per iteration
-            match i % nmethods {
-                0 => {
-                    // Pollard's rho
-                    let start = MontgomeryInt::new(u128::from(rng.next_u64()), &target);
-                    let offset = start.convert(u128::from(rng.next_u64()));
-                    let max_iter = max_iter_ratio << (target.bits() / 6); // unoptimized heuristic
-                    if let (Some(p), _) = pollard_rho(
-                        &SmallMint::from(target),
-                        start.into(),
-                        offset.into(),
-                        max_iter,
-                    ) {
-                        break p.value();
-                    }
-                }
-                1 => {
-                    // Hart's one-line
-                    let mul_target = target.checked_mul(480).unwrap_or(target);
-                    let max_iter = max_iter_ratio << (mul_target.bits() / 6); // unoptimized heuristic
-                    if let (Some(p), _) = one_line(&target, mul_target, max_iter) {
-                        break p;
-                    }
-                }
-                2 => {
-                    // Shanks's squfof, try all mutipliers
-                    let mut d = None;
-                    for &k in &SQUFOF_MULTIPLIERS {
-                        if let Some(mul_target) = target.checked_mul(u128::from(k)) {
-                            let max_iter = max_iter_ratio * 2 * mul_target.sqrt().sqrt() as usize;
-                            if let (Some(p), _) = squfof(&target, mul_target, max_iter) {
-                                d = Some(p);
-                                break;
-                            }
-                        }
-                    }
-                    if let Some(p) = d {
-                        break p;
-                    }
-                }
-                _ => unreachable!(),
-            }
-            i += 1;
-
-            // increase max iterations after trying all methods
-            if i % nmethods == 0 {
-                max_iter_ratio *= 2;
-            }
-        };
-
-        if let Ok(d64) = u64::try_from(divisor) {
-            todo64.push((d64, exp));
-        } else {
-            todo128.push((divisor, exp));
-        }
-        let co = target / divisor;
-        if let Ok(d64) = u64::try_from(co) {
-            todo64.push((d64, exp));
-        } else {
-            todo128.push((co, exp));
-        }
-    }
-
-    // forward 64 bit cofactors
-    factored.extend(
-        factorize64_advanced(&todo64)
-            .into_iter()
-            .map(|(p, exp)| (u128::from(p), exp)),
-    );
-    factored
+/// Like [`factorize128`], but yields the `(prime, exponent)` pairs by increasing
+/// prime, without any heap allocation. 0 and 1 have no prime factors, so they
+/// yield nothing.
+///
+/// # Examples
+///
+/// ```
+/// use num_prime::nt_funcs::factorize128_iter;
+///
+/// assert!(factorize128_iter(360).eq([(2, 3), (3, 2), (5, 1)]));
+/// assert_eq!(factorize128_iter(1).count(), 0);
+/// ```
+pub fn factorize128_iter(target: u128) -> impl Iterator<Item = (u128, usize)> {
+    u128_factor::factorize(target).into_pairs()
 }
 
 /// Primality test

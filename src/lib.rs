@@ -74,9 +74,12 @@ mod mint;
 mod montgomery;
 mod primality;
 mod rand;
+mod rho;
 mod splitmix64;
 mod tables;
 mod traits;
+mod u128_factor;
+mod u64_factor;
 mod util;
 
 pub use traits::*;
