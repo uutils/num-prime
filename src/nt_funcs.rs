@@ -164,7 +164,7 @@ fn is_prime64_miller(target: u64) -> bool {
     u.is_sprp((u64::from(b) & 4095).into()) && u.is_sprp((u64::from(b) >> 12).into())
 }
 
-/// Fast integer factorization on a u64 target. It's based on a selection of factorization methods.
+/// Fast integer factorization on a u64 target, with trial division, a primality test, then Pollard's rho.
 /// if target is larger than 2^128 or more controlled primality tests are desired, please use [`factors()`][crate::buffer::PrimeBufferExt::factors].
 ///
 /// The factorization can be quite faster under 2^64 because: 1) faster and deterministic primality check,
@@ -209,7 +209,7 @@ pub fn factorize64_iter(target: u64) -> impl Iterator<Item = (u64, usize)> {
     u64_factor::factorize(target).into_pairs()
 }
 
-/// Fast integer factorization on a u128 target. It's based on a selection of factorization methods.
+/// Fast integer factorization on a u128 target, with trial division, a primality test, then Pollard's rho.
 /// if target is larger than 2^128 or more controlled primality tests are desired, please use [`factors()`][crate::buffer::PrimeBufferExt::factors].
 ///
 /// # Panics

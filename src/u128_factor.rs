@@ -13,8 +13,8 @@
 
 use crate::rho::{
     inverse_mod_2_128, inverse_mod_2_64, Divisor, Factors, MontgomeryArithmetic,
-    BLOCKS_BEFORE_PRIMALITY_TEST, BLOCK_COUNT, BLOCK_LEN, ODD_PRIMES, SMALL_PRIMES,
-    SMALL_PRIME_COUNT,
+    BLOCKS_BEFORE_PRIMALITY_TEST, BLOCK_COUNT, BLOCK_LEN, ODD_PRIMES, SMALL_PRIME_COUNT,
+    TRIAL_DIVISION_BLOCKS,
 };
 use crate::u64_factor;
 use num_integer::Roots;
@@ -37,7 +37,7 @@ struct Group {
     inverse: u64,
 }
 
-/// The groups of each block of [`SMALL_PRIMES`].
+/// The groups of each block of [`TRIAL_DIVISION_BLOCKS`].
 static GROUPS: [[Group; BLOCK_LEN / GROUP_LEN]; BLOCK_COUNT] = {
     const EMPTY: Group = Group {
         product: 1,
@@ -92,7 +92,7 @@ pub(crate) fn factorize(mut n: u128) -> U128Factors {
 
     let start = n;
     let mut composite = 0;
-    for (tried, (block, groups)) in SMALL_PRIMES.iter().zip(&GROUPS).enumerate() {
+    for (tried, (block, groups)) in TRIAL_DIVISION_BLOCKS.iter().zip(&GROUPS).enumerate() {
         if let Ok(n) = u64::try_from(n) {
             // The `u64` code does the rest of the trial division faster,
             // starting from the first block not tried yet.
@@ -160,7 +160,7 @@ fn is_prime(n: u128) -> bool {
     Montgomery::new(n).is_prime()
 }
 
-/// Factorize an odd `n` with no factor in [`SMALL_PRIMES`], or 1. It is not
+/// Factorize an odd `n` with no factor in [`TRIAL_DIVISION_BLOCKS`], or 1. It is not
 /// tested for primality if it is `composite`, a number already known to be so,
 /// or 0.
 ///
@@ -431,7 +431,7 @@ mod tests {
     use crate::rho::test_util::{assert_factorization, pairs, random_u64s};
     #[cfg(feature = "big-int")]
     use crate::rho::MontgomeryArithmetic;
-    use crate::rho::SMALL_PRIMES;
+    use crate::rho::TRIAL_DIVISION_BLOCKS;
     use crate::{Primality, PrimalityTestConfig};
     #[cfg(feature = "big-int")]
     use num_bigint::BigUint;
@@ -460,7 +460,7 @@ mod tests {
 
     #[test]
     fn groups_hold_the_products_of_the_small_primes() {
-        for (block, groups) in SMALL_PRIMES.iter().zip(&GROUPS) {
+        for (block, groups) in TRIAL_DIVISION_BLOCKS.iter().zip(&GROUPS) {
             for (primes, group) in block.primes.chunks(GROUP_LEN).zip(groups) {
                 let product: u64 = primes.iter().map(|&prime| u64::from(prime)).product();
                 assert_eq!(group.product, product);
@@ -475,7 +475,7 @@ mod tests {
             .into_iter()
             .chain(random_numbers(7).take(500))
             .collect();
-        for (block, groups) in SMALL_PRIMES.iter().zip(&GROUPS) {
+        for (block, groups) in TRIAL_DIVISION_BLOCKS.iter().zip(&GROUPS) {
             for (primes, group) in block.primes.chunks(GROUP_LEN).zip(groups) {
                 let product = u128::from(group.product);
                 // Random numbers are seldom multiples of the larger primes, so
@@ -502,8 +502,10 @@ mod tests {
     fn numbers_that_drop_below_2_64_in_each_block() {
         // The largest prime below 2^64: times any prime, it needs a `u128`.
         let large: u128 = 18_446_744_073_709_551_557;
-        for (i, block) in SMALL_PRIMES.iter().enumerate() {
-            let next = SMALL_PRIMES.get(i + 1).map_or(8171, |next| next.primes[0]);
+        for (i, block) in TRIAL_DIVISION_BLOCKS.iter().enumerate() {
+            let next = TRIAL_DIVISION_BLOCKS
+                .get(i + 1)
+                .map_or(8171, |next| next.primes[0]);
             let next = u128::from(next);
             let primes = block.primes.map(u128::from);
             let last = primes[primes.len() - 1];
@@ -532,7 +534,7 @@ mod tests {
     #[test]
     fn numbers_tested_for_primality_before_the_late_blocks() {
         let large: u128 = (1 << 64) + 13;
-        for p in SMALL_PRIMES.iter().flat_map(|block| block.primes) {
+        for p in TRIAL_DIVISION_BLOCKS.iter().flat_map(|block| block.primes) {
             let p = u128::from(p);
             assert_eq!(pairs(&factorize(p * large)), [(p, 1), (large, 1)]);
             assert_eq!(pairs(&factorize(p * p * large)), [(p, 2), (large, 1)]);

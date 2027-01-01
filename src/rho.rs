@@ -108,7 +108,7 @@ pub(crate) const ODD_PRIMES: [u64; SMALL_PRIME_COUNT + 1] = {
     primes
 };
 
-/// Numbers below this bound with no factor in [`SMALL_PRIMES`] are prime: it
+/// Numbers below this bound with no factor in [`TRIAL_DIVISION_BLOCKS`] are prime: it
 /// is the square of the first prime left out.
 pub(crate) const PRIME_BELOW: u64 = ODD_PRIMES[SMALL_PRIME_COUNT] * ODD_PRIMES[SMALL_PRIME_COUNT];
 
@@ -179,7 +179,7 @@ impl Block {
 }
 
 /// The first [`SMALL_PRIME_COUNT`] odd primes, in increasing order.
-pub(crate) static SMALL_PRIMES: [Block; BLOCK_COUNT] = {
+pub(crate) static TRIAL_DIVISION_BLOCKS: [Block; BLOCK_COUNT] = {
     const EMPTY: Block = Block {
         bound: 0,
         divisors: [Divisor {
@@ -435,16 +435,10 @@ pub(crate) mod test_util {
     use num_traits::{CheckedMul, PrimInt};
     use std::fmt::{Debug, Display};
 
-    /// A small deterministic generator (splitmix64), so failures reproduce.
+    /// A small deterministic generator, so failures reproduce.
     pub(crate) fn random_u64s(seed: u64) -> impl Iterator<Item = u64> {
-        let mut state = seed;
-        std::iter::repeat_with(move || {
-            state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-            let mut z = state;
-            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-            z ^ (z >> 31)
-        })
+        let mut rng = crate::splitmix64::SplitMix64::new(seed);
+        std::iter::repeat_with(move || rng.next_u64())
     }
 
     pub(crate) fn pairs<T: Copy + Ord + Default, const N: usize>(
@@ -480,7 +474,7 @@ pub(crate) mod test_util {
 
 #[cfg(test)]
 mod tests {
-    use super::{fermat_divisor, gcd, inverse_mod_2_128, Block, SMALL_PRIMES};
+    use super::{fermat_divisor, gcd, inverse_mod_2_128, Block, TRIAL_DIVISION_BLOCKS};
 
     #[test]
     fn inverses_modulo_powers_of_two() {
@@ -494,7 +488,7 @@ mod tests {
         ] {
             assert_eq!(n.wrapping_mul(inverse_mod_2_128(n)), 1, "{n}");
         }
-        for (prime, divisor) in SMALL_PRIMES.iter().flat_map(Block::iter) {
+        for (prime, divisor) in TRIAL_DIVISION_BLOCKS.iter().flat_map(Block::iter) {
             assert_eq!(prime.wrapping_mul(divisor.inverse), 1);
         }
     }

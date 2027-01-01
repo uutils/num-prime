@@ -4,7 +4,7 @@
 //!
 //! The pipeline is the classic one:
 //!
-//! 1. trial division by the small primes of [`SMALL_PRIMES`], using a
+//! 1. trial division by the small primes of [`TRIAL_DIVISION_BLOCKS`], using a
 //!    multiplication by a modular inverse instead of a division;
 //! 2. a deterministic Miller-Rabin test on what is left;
 //! 3. Pollard's rho (Brent's variant) to split composites.
@@ -17,7 +17,7 @@
 
 use crate::rho::{
     inverse_mod_2_64, Block, Divisor, Factors, MontgomeryArithmetic, BLOCKS_BEFORE_PRIMALITY_TEST,
-    PRIME_BELOW, SMALL_PRIMES,
+    PRIME_BELOW, TRIAL_DIVISION_BLOCKS,
 };
 
 /// A `u64` has at most 15 distinct prime factors: the product of the first 16
@@ -41,7 +41,7 @@ pub(crate) fn factorize(mut n: u64) -> U64Factors {
 }
 
 /// Factorize an odd `n` that has no factor in the first `tried` blocks of
-/// [`SMALL_PRIMES`], adding its prime factors to `factors`, which must hold
+/// [`TRIAL_DIVISION_BLOCKS`], adding its prime factors to `factors`, which must hold
 /// smaller primes only.
 ///
 /// The `u128` engine also calls this, once what it has left fits in a `u64`,
@@ -57,7 +57,7 @@ pub(crate) fn factorize_odd<T, const N: usize>(
     if tried == 0 {
         // The first primes find most of the factors, and `n` may not need the
         // others: check after each of them whether it is time to stop.
-        for (prime, divisor) in SMALL_PRIMES[0].iter() {
+        for (prime, divisor) in TRIAL_DIVISION_BLOCKS[0].iter() {
             if prime * prime > n {
                 push_prime_or_one(n, factors);
                 return;
@@ -66,7 +66,7 @@ pub(crate) fn factorize_odd<T, const N: usize>(
         }
     }
     let early = tried.clamp(1, BLOCKS_BEFORE_PRIMALITY_TEST)..BLOCKS_BEFORE_PRIMALITY_TEST;
-    if let Some(n) = try_blocks(n, &SMALL_PRIMES[early], factors) {
+    if let Some(n) = try_blocks(n, &TRIAL_DIVISION_BLOCKS[early], factors) {
         // The `u128` engine only tries blocks on its own before a number that
         // it divided.
         let undivided = tried == 0 && n == start;
@@ -91,7 +91,7 @@ fn factorize_after_early_blocks<T, const N: usize>(
         return;
     }
     let late = tried.max(BLOCKS_BEFORE_PRIMALITY_TEST)..;
-    if let Some(rest) = try_blocks(n, &SMALL_PRIMES[late], factors) {
+    if let Some(rest) = try_blocks(n, &TRIAL_DIVISION_BLOCKS[late], factors) {
         if known_composite && rest == n {
             split(&Montgomery::new(n), factors);
         } else {
@@ -125,7 +125,7 @@ where
     Some(n)
 }
 
-/// Factorize an odd `n` that has no factor in [`SMALL_PRIMES`], or 1.
+/// Factorize an odd `n` that has no factor in [`TRIAL_DIVISION_BLOCKS`], or 1.
 ///
 /// The `u128` engine calls this for the parts of a number that fit in a `u64`
 /// after trial division.
@@ -180,7 +180,7 @@ where
     n
 }
 
-/// Factorize an odd `n` above 1 that has no factor in [`SMALL_PRIMES`].
+/// Factorize an odd `n` above 1 that has no factor in [`TRIAL_DIVISION_BLOCKS`].
 ///
 /// The recursion is shallow: every prime factor is above 8167, so there are
 /// at most four of them.
@@ -196,7 +196,7 @@ where
     split(&modulus, factors);
 }
 
-/// Factorize a composite `n` that has no factor in [`SMALL_PRIMES`].
+/// Factorize a composite `n` that has no factor in [`TRIAL_DIVISION_BLOCKS`].
 fn split<T, const N: usize>(modulus: &Montgomery, factors: &mut Factors<T, N>)
 where
     T: From<u64> + Copy + Ord + Default,
@@ -309,10 +309,10 @@ mod tests {
     use crate::nt_funcs::is_prime64;
     use crate::rho::test_util::{assert_factorization, pairs, random_u64s as random_numbers};
     use crate::rho::MontgomeryArithmetic;
-    use crate::rho::{BLOCK_LEN, PRIME_BELOW, SMALL_PRIMES};
+    use crate::rho::{BLOCK_LEN, PRIME_BELOW, TRIAL_DIVISION_BLOCKS};
 
     fn small_primes() -> impl Iterator<Item = u64> {
-        SMALL_PRIMES
+        TRIAL_DIVISION_BLOCKS
             .iter()
             .flat_map(|block| block.primes)
             .map(u64::from)
@@ -328,14 +328,14 @@ mod tests {
         let expected: Vec<u64> = (3..=8167).filter(|&n| is_prime64(n)).collect();
         assert_eq!(primes, expected);
         assert_eq!(PRIME_BELOW, 8171 * 8171);
-        for (block, primes) in SMALL_PRIMES.iter().zip(primes.chunks(BLOCK_LEN)) {
+        for (block, primes) in TRIAL_DIVISION_BLOCKS.iter().zip(primes.chunks(BLOCK_LEN)) {
             assert_eq!(block.bound, primes[0] * primes[0]);
         }
     }
 
     #[test]
     fn numbers_around_the_bound_of_each_block() {
-        let bounds = SMALL_PRIMES.iter().map(|block| block.bound);
+        let bounds = TRIAL_DIVISION_BLOCKS.iter().map(|block| block.bound);
         for bound in bounds.chain([8167 * 8167, PRIME_BELOW]) {
             for n in bound - 7..bound + 1000 {
                 assert_matches_reference(n);
@@ -345,7 +345,7 @@ mod tests {
 
     #[test]
     fn several_factors_in_one_block() {
-        for block in &SMALL_PRIMES {
+        for block in &TRIAL_DIVISION_BLOCKS {
             let [p, q, .., r, s] = block.primes.map(u64::from);
             let last = 18_446_744_073_709_551_557;
             for n in [
